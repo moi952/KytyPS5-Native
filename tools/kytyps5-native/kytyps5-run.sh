@@ -141,7 +141,12 @@ if [ "$KEEP_STEAM" = 0 ] && [ -z "${KYTYPS5_DETACHED:-}" ] && steam_unit_active;
 	systemctl --user reset-failed "$unit" 2>/dev/null
 	# The unit takes the lock itself: let it go here.
 	exec 9>&-
-	exec systemd-run --user --collect --quiet --unit="$unit" -E KYTYPS5_DETACHED=1 -E DISPLAY="$DISPLAY" \
+	# The KYTY_ variables of the Steam launch options (KYTY_VRR=1 %command% ...) go on to the unit.
+	forward=()
+	for v in $(compgen -e); do
+		[[ $v == KYTY_* ]] && forward+=(-E "$v=${!v}")
+	done
+	exec systemd-run --user --collect --quiet --unit="$unit" "${forward[@]}" -E KYTYPS5_DETACHED=1 -E DISPLAY="$DISPLAY" \
 		-E KYTYPS5_ROOT_DISPLAY="$KYTYPS5_ROOT_DISPLAY" -E HOME="$HOME" "$0" "$@"
 fi
 
