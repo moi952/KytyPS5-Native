@@ -54,6 +54,9 @@ jobs:
             libudev-dev \
             libwayland-dev \
             libx11-dev \
+            libxcb1-dev \
+            libxcb-dri3-dev \
+            libxcb-present-dev \
             libxcursor-dev \
             libxext-dev \
             libxfixes-dev \
