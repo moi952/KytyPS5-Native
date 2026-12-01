@@ -1,8 +1,10 @@
 #include "graphics/presentation/gameMenu.h"
 
+#include "common/emulatorConfig.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/performanceOverlay.h"
+#include "libs/audio.h"
 #include "imgui.h"
 
 #include <SDL3/SDL.h>
@@ -10,14 +12,17 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace Libs::Graphics {
 
 namespace {
 
-enum class Page : uint8_t { Closed, Main, ConfirmExit };
+enum class Page : uint8_t { Closed, Main, Info, ConfirmExit };
 
-enum MainItem : int { ItemResume, ItemMonitoring, ItemExit, MainItemCount };
+enum MainItem : int { ItemResume, ItemMonitoring, ItemInfo, ItemExit, MainItemCount };
 enum ConfirmItem : int { ConfirmExitGame, ConfirmCancel, ConfirmItemCount };
 
 struct MenuState {
@@ -29,6 +34,42 @@ std::mutex            g_mutex;
 MenuState             g_state;
 std::atomic<bool>     g_open {false};
 std::atomic<uint64_t> g_revision {0};
+
+// The host's playback device (SteamOS sets the profile: 2, 6 or 8 channels).
+std::string AudioLabel(int ch) {
+	switch (ch) {
+		case 0: return "not detected";
+		case 1: return "Mono (1 ch)";
+		case 2: return "Stereo (2 ch)";
+		case 4: return "Quad (4 ch)";
+		case 6: return "5.1 (6 ch)";
+		case 8: return "7.1 (8 ch)";
+		default: return std::to_string(ch) + " ch";
+	}
+}
+
+const char* PresentModeLabel(Config::PresentMode mode) {
+	switch (mode) {
+		case Config::PresentMode::Fifo: return "FIFO";
+		case Config::PresentMode::Mailbox: return "Mailbox";
+		case Config::PresentMode::Immediate: return "Immediate";
+	}
+	return "?";
+}
+
+// What the Info page shows, read when it opens.
+std::mutex                                       g_info_mutex;
+std::vector<std::pair<std::string, std::string>> g_info;
+
+void RefreshInfo() {
+	std::vector<std::pair<std::string, std::string>> rows;
+	rows.emplace_back("Audio output", AudioLabel(Audio::DetectedOutputChannels(true)));
+	rows.emplace_back("Refresh rate", std::to_string(Config::GetVblankFrequency()) + " Hz");
+	rows.emplace_back("Present mode", PresentModeLabel(Config::GetPresentMode()));
+	rows.emplace_back("Rendering", NativeGpu::PrimaryRendering() ? "native PS5 GPU path" : "Vulkan path");
+	std::scoped_lock lock(g_info_mutex);
+	g_info = std::move(rows);
+}
 
 // Window thread only: Share and Options held, for the combination.
 bool g_back_down  = false;
@@ -49,7 +90,11 @@ void SetState(MenuState state) {
 }
 
 int ItemCount(Page page) {
-	return page == Page::ConfirmExit ? ConfirmItemCount : MainItemCount;
+	switch (page) {
+		case Page::Info: return 1;
+		case Page::ConfirmExit: return ConfirmItemCount;
+		default: return MainItemCount;
+	}
 }
 
 const char* MonitoringLabel(int mode) {
@@ -78,9 +123,17 @@ void Activate(const MenuState& state) {
 		switch (state.selected) {
 			case ItemResume: SetState({}); break;
 			case ItemMonitoring: StepMonitoring(1); break;
+			case ItemInfo:
+				RefreshInfo();
+				SetState({Page::Info, 0});
+				break;
 			case ItemExit: SetState({Page::ConfirmExit, ConfirmExitGame}); break;
 			default: break;
 		}
+		return;
+	}
+	if (state.page == Page::Info) {
+		SetState({Page::Main, ItemInfo});
 		return;
 	}
 	if (state.selected == ConfirmExitGame) {
@@ -93,7 +146,11 @@ void Activate(const MenuState& state) {
 }
 
 void Back(const MenuState& state) {
-	SetState(state.page == Page::ConfirmExit ? MenuState {Page::Main, ItemExit} : MenuState {});
+	switch (state.page) {
+		case Page::Info: SetState({Page::Main, ItemInfo}); break;
+		case Page::ConfirmExit: SetState({Page::Main, ItemExit}); break;
+		default: SetState({}); break;
+	}
 }
 
 // Navigation shared by the gamepad and the keyboard. True when the menu took the input.
@@ -229,7 +286,19 @@ void DrawGameMenu(vk::Extent2D extent) {
 	if (state.page == Page::Main) {
 		row(ItemResume, "Resume", nullptr);
 		row(ItemMonitoring, "Monitoring", MonitoringLabel(PerformanceOverlayMode()));
+		row(ItemInfo, "Info", nullptr);
 		row(ItemExit, "Exit game", nullptr);
+	} else if (state.page == Page::Info) {
+		ImGui::TextUnformatted("Info");
+		std::vector<std::pair<std::string, std::string>> rows;
+		{
+			std::scoped_lock lock(g_info_mutex);
+			rows = g_info;
+		}
+		for (const auto& [label, value]: rows) {
+			row(-1, label.c_str(), value.c_str());
+		}
+		row(0, "Back", nullptr);
 	} else {
 		ImGui::TextUnformatted("Exit the game?");
 		ImGui::TextDisabled("Progress the game has not saved is lost.");
