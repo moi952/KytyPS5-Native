@@ -134,7 +134,12 @@ if [ "$KEEP_STEAM" = 0 ] && [ -z "${KYTYPS5_DETACHED:-}" ] && steam_unit_active;
 	# cache stays reclaimable. KYTYPS5_SWAP=1 lets it swap again.
 	swap=MemorySwapMax=0
 	[ "${KYTYPS5_SWAP:-0}" = 1 ] && swap=MemorySwapMax=infinity
-	exec systemd-run --user --collect --quiet --unit="$unit" -p "$swap" -E KYTYPS5_DETACHED=1 -E DISPLAY="$DISPLAY" \
+	# The KYTY_ variables of the Steam launch options (KYTY_VRR=1 %command% ...) go on to the unit.
+	forward=()
+	for v in $(compgen -e); do
+		[[ $v == KYTY_* ]] && forward+=(-E "$v=${!v}")
+	done
+	exec systemd-run --user --collect --quiet --unit="$unit" -p "$swap" "${forward[@]}" -E KYTYPS5_DETACHED=1 -E DISPLAY="$DISPLAY" \
 		-E KYTYPS5_ROOT_DISPLAY="$KYTYPS5_ROOT_DISPLAY" -E HOME="$HOME" "$0" "$@"
 fi
 
