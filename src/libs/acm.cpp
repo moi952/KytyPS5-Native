@@ -339,7 +339,12 @@ static void acm_conv_run(const AcmConvJob& job) {
 			for (uint32_t fc = first; fc < last; fc++) {
 				const uint32_t         oc    = channel - first + fc;
 				const AcmReverbBuffer* taps  = filter->channels[fc];
-				if (oc >= output->channel_count || !acm_pointer(taps) || !acm_pointer(taps->samples) || !acm_pointer(output->samples[oc])) {
+				if (oc >= output->channel_count || !acm_pointer(taps) || !acm_pointer(taps->samples)) {
+					continue;
+				}
+				// Read once: the batch runs beside the title, which may rewrite its descriptors during the convolution.
+				auto* target = static_cast<float*>(output->samples[oc]);
+				if (!acm_pointer(target)) {
 					continue;
 				}
 				const size_t filter_slot = static_cast<size_t>(b) * (filter->sample_format == 0 ? 8 : 4);
@@ -379,7 +384,6 @@ static void acm_conv_run(const AcmConvJob& job) {
 					loud = true;
 					used_blocks++;
 				}
-				auto* target = static_cast<float*>(output->samples[oc]);
 				if (!loud) {
 					std::memset(target, 0, static_cast<size_t>(b) * sizeof(float));
 					continue;
