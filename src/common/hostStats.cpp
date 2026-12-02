@@ -393,26 +393,33 @@ std::optional<uint64_t> Find(const ProcValues& values, const char* key) {
 	return it != values.end() ? std::optional(it->second) : std::nullopt;
 }
 
-// The BC-250's power figures from amdgpu's gpu_metrics table (format 2, content 2, little endian). Its
-// hwmon power1_average is the whole chip (the SMU's socket power); the table also has the two rails.
-void ReadBc250Power(const std::filesystem::path& device, HostStats& stats) {
+// The BC-250's power figures. Its hwmon power is the whole chip, not the GPU. The CPU's rail is in amdgpu's
+// gpu_metrics table (format 2, content 2, little endian), whose 16-bit milliwatts wrap past 65.5 W: the rail
+// stays under that, the chip and the GPU rail do not, so neither is read from it.
+void ReadBc250Power(const std::filesystem::path& hwmon, HostStats& stats) {
+	const auto    device = hwmon / "device";
 	std::string   id;
 	std::ifstream id_file(device / "device");
 	if (!(id_file >> id) || id != "0x13fe") {
 		return;
 	}
-	std::array<uint8_t, 48> table {};
+	auto chip = stats.gpu_power_w;
+	if (!chip || *chip <= 0.0) { // The average reads 0 now and then.
+		std::ifstream node(hwmon / "power1_input");
+		double        microwatts = 0.0;
+		chip = (node >> microwatts) && microwatts > 0.0 ? std::optional(microwatts / 1e6) : std::nullopt;
+	}
+	stats.chip_power_w = chip;
+	stats.gpu_power_w.reset();
+	std::array<uint8_t, 46> table {};
 	std::ifstream           file(device / "gpu_metrics", std::ios::binary);
 	if (!file.read(reinterpret_cast<char*>(table.data()), table.size()) || table[2] != 2 || table[3] != 2) {
 		return;
 	}
-	const auto watts = [&](size_t offset) -> std::optional<double> {
-		const uint32_t mw = table[offset] | (static_cast<uint32_t>(table[offset + 1]) << 8u);
-		return mw != 0xffffu ? std::optional(mw / 1000.0) : std::nullopt;
-	};
-	stats.chip_power_w = watts(40); // average_socket_power
-	stats.cpu_power_w  = watts(44); // average_soc_power: VDDCR_VDD, the CPU cores' rail on this chip
-	stats.gpu_power_w  = watts(46); // average_gfx_power: VDDCR_GFX
+	const uint32_t mw = table[44] | (static_cast<uint32_t>(table[45]) << 8u); // average_soc_power: VDDCR_VDD
+	if (mw != 0xffffu) {
+		stats.cpu_power_w = mw / 1000.0;
+	}
 }
 
 // The upper limit set in the BC-250's GPU governor ([frequency-range] max, 0 for none).
@@ -662,7 +669,7 @@ void SamplePlatform(PlatformState& state, HostStats& stats, Counters& now) {
 				stats.gpu_temp_c   = number("temp1_input", 1000.0);
 				stats.gpu_power_w  = number("power1_average", 1e6);
 				stats.gpu_clock_mhz = number("freq1_input", 1e6);
-				ReadBc250Power(it->path() / "device", stats);
+				ReadBc250Power(it->path(), stats);
 			}
 		}
 		stats.gpu_percent = state.gpu.Take();
