@@ -21,10 +21,9 @@ namespace Libs::Graphics {
 
 namespace {
 
-enum class Page : uint8_t { Closed, Main, Settings, Info, ConfirmExit };
+enum class Page : uint8_t { Closed, Main, Info, ConfirmExit };
 
-enum MainItem : int { ItemResume, ItemMonitoring, ItemSettings, ItemInfo, ItemExit, MainItemCount };
-enum SettingsItem : int { SettingEarly, SettingBack, SettingsItemCount };
+enum MainItem : int { ItemResume, ItemMonitoring, ItemInfo, ItemExit, MainItemCount };
 enum ConfirmItem : int { ConfirmExitGame, ConfirmCancel, ConfirmItemCount };
 
 struct MenuState {
@@ -37,11 +36,8 @@ MenuState             g_state;
 std::atomic<bool>     g_open {false};
 std::atomic<uint64_t> g_revision {0};
 
-// Channels of the host's playback device, read when the menu opens (SteamOS sets the profile, 2/6/8).
-std::atomic<int> g_audio_channels {0};
-
-std::string AudioLabel() {
-	const int ch = g_audio_channels.load(std::memory_order_relaxed);
+// The host's playback device (SteamOS sets the profile: 2, 6 or 8 channels).
+std::string AudioLabel(int ch) {
 	switch (ch) {
 		case 0: return "not detected";
 		case 1: return "Mono (1 ch)";
@@ -52,8 +48,6 @@ std::string AudioLabel() {
 		default: return std::to_string(ch) + " ch";
 	}
 }
-
-std::atomic<bool> g_early_present {false};
 
 const char* PresentModeLabel(Config::PresentMode mode) {
 	switch (mode) {
@@ -70,8 +64,7 @@ std::vector<std::pair<std::string, std::string>> g_info;
 
 void RefreshInfo() {
 	std::vector<std::pair<std::string, std::string>> rows;
-	g_audio_channels.store(Audio::DetectedOutputChannels(true), std::memory_order_relaxed);
-	rows.emplace_back("Audio output", AudioLabel());
+	rows.emplace_back("Audio output", AudioLabel(Audio::DetectedOutputChannels(true)));
 	rows.emplace_back("Refresh rate", std::to_string(Config::GetVblankFrequency()) + " Hz");
 	rows.emplace_back("Present mode", PresentModeLabel(Config::GetPresentMode()));
 	const char* copy = std::getenv("KYTY_NATIVE_GPU_DISPLAY_COPY");
@@ -91,9 +84,6 @@ MenuState GetState() {
 }
 
 void SetState(MenuState state) {
-	if (!g_open.load(std::memory_order_acquire) && state.page != Page::Closed) {
-		g_audio_channels.store(Audio::DetectedOutputChannels(true), std::memory_order_relaxed);
-	}
 	{
 		std::scoped_lock lock(g_mutex);
 		g_state = state;
@@ -104,16 +94,10 @@ void SetState(MenuState state) {
 
 int ItemCount(Page page) {
 	switch (page) {
-		case Page::Settings: return SettingsItemCount;
 		case Page::Info: return 1;
 		case Page::ConfirmExit: return ConfirmItemCount;
 		default: return MainItemCount;
 	}
-}
-
-void ToggleEarly() {
-	g_early_present.store(!g_early_present.load(std::memory_order_relaxed), std::memory_order_relaxed);
-	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
 const char* MonitoringLabel(int mode) {
@@ -142,21 +126,12 @@ void Activate(const MenuState& state) {
 		switch (state.selected) {
 			case ItemResume: SetState({}); break;
 			case ItemMonitoring: StepMonitoring(1); break;
-			case ItemSettings: SetState({Page::Settings, SettingEarly}); break;
 			case ItemInfo:
 				RefreshInfo();
 				SetState({Page::Info, 0});
 				break;
 			case ItemExit: SetState({Page::ConfirmExit, ConfirmExitGame}); break;
 			default: break;
-		}
-		return;
-	}
-	if (state.page == Page::Settings) {
-		if (state.selected == SettingEarly) {
-			ToggleEarly();
-		} else {
-			SetState({Page::Main, ItemSettings});
 		}
 		return;
 	}
@@ -175,7 +150,6 @@ void Activate(const MenuState& state) {
 
 void Back(const MenuState& state) {
 	switch (state.page) {
-		case Page::Settings: SetState({Page::Main, ItemSettings}); break;
 		case Page::Info: SetState({Page::Main, ItemInfo}); break;
 		case Page::ConfirmExit: SetState({Page::Main, ItemExit}); break;
 		default: SetState({}); break;
@@ -194,8 +168,6 @@ bool Navigate(int up_down, int left_right, bool accept, bool back) {
 		SetState(state);
 	} else if (left_right != 0 && state.page == Page::Main && state.selected == ItemMonitoring) {
 		StepMonitoring(left_right);
-	} else if (left_right != 0 && state.page == Page::Settings && state.selected == SettingEarly) {
-		ToggleEarly();
 	} else if (accept) {
 		Activate(state);
 	} else if (back) {
@@ -259,10 +231,6 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 	return false;
 }
 
-bool EarlyPresentEnabled() noexcept {
-	return g_early_present.load(std::memory_order_relaxed);
-}
-
 bool GameMenuOpen() noexcept {
 	return g_open.load(std::memory_order_acquire);
 }
@@ -321,14 +289,8 @@ void DrawGameMenu(vk::Extent2D extent) {
 	if (state.page == Page::Main) {
 		row(ItemResume, "Resume", nullptr);
 		row(ItemMonitoring, "Monitoring", MonitoringLabel(PerformanceOverlayMode()));
-		row(ItemSettings, "Settings", nullptr);
 		row(ItemInfo, "Info", nullptr);
 		row(ItemExit, "Exit game", nullptr);
-	} else if (state.page == Page::Settings) {
-		ImGui::TextUnformatted("Settings");
-		row(SettingEarly, "Early present", g_early_present.load(std::memory_order_relaxed) ? "On" : "Off");
-		ImGui::TextDisabled("Shows a ready frame at once, not at the next tick.");
-		row(SettingBack, "Back", nullptr);
 	} else if (state.page == Page::Info) {
 		ImGui::TextUnformatted("Info");
 		std::vector<std::pair<std::string, std::string>> rows;
