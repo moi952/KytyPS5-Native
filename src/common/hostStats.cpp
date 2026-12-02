@@ -393,6 +393,69 @@ std::optional<uint64_t> Find(const ProcValues& values, const char* key) {
 	return it != values.end() ? std::optional(it->second) : std::nullopt;
 }
 
+// The BC-250's power figures from amdgpu's gpu_metrics table (format 2, content 2, little endian). Its
+// hwmon power1_average is the whole chip (the SMU's socket power); the table also has the two rails.
+void ReadBc250Power(const std::filesystem::path& device, HostStats& stats) {
+	std::string   id;
+	std::ifstream id_file(device / "device");
+	if (!(id_file >> id) || id != "0x13fe") {
+		return;
+	}
+	std::array<uint8_t, 48> table {};
+	std::ifstream           file(device / "gpu_metrics", std::ios::binary);
+	if (!file.read(reinterpret_cast<char*>(table.data()), table.size()) || table[2] != 2 || table[3] != 2) {
+		return;
+	}
+	const auto watts = [&](size_t offset) -> std::optional<double> {
+		const uint32_t mw = table[offset] | (static_cast<uint32_t>(table[offset + 1]) << 8u);
+		return mw != 0xffffu ? std::optional(mw / 1000.0) : std::nullopt;
+	};
+	stats.chip_power_w = watts(40); // average_socket_power
+	stats.cpu_power_w  = watts(44); // average_soc_power: VDDCR_VDD, the CPU cores' rail on this chip
+	stats.gpu_power_w  = watts(46); // average_gfx_power: VDDCR_GFX
+}
+
+// The upper limit set in the BC-250's GPU governor ([frequency-range] max, 0 for none).
+std::optional<double> ReadGovernorLimit() {
+	for (const char* path: {"/etc/cyan-skillfish-governor-smu/config.toml", "/etc/cyan-skillfish-governor/config.toml"}) {
+		std::ifstream file(path);
+		std::string   line;
+		bool          in_range = false;
+		while (std::getline(file, line)) {
+			if (!line.empty() && line.front() == '[') {
+				in_range = line.rfind("[frequency-range]", 0) == 0;
+				continue;
+			}
+			std::istringstream fields(line);
+			std::string        key;
+			std::string        equals;
+			double             value = 0.0;
+			if (in_range && (fields >> key >> equals >> value) && key == "max" && equals == "=" && value > 0.0) {
+				return value;
+			}
+		}
+	}
+	return std::nullopt;
+}
+
+// Each logical core's frequency, from the "cpu MHz" lines of /proc/cpuinfo.
+std::vector<double> ReadCoreFrequencies() {
+	std::vector<double> mhz;
+	std::ifstream       file("/proc/cpuinfo");
+	std::string         line;
+	while (std::getline(file, line)) {
+		const auto colon = line.find(':');
+		if (line.rfind("cpu MHz", 0) == 0 && colon != std::string::npos) {
+			std::istringstream value(line.substr(colon + 1));
+			double             number = 0.0;
+			if (value >> number) {
+				mhz.push_back(number);
+			}
+		}
+	}
+	return mhz;
+}
+
 // The GPU's busy share from GRBM_STATUS (GUI_ACTIVE), as radeontop reads it: the kernel reports no load on every
 // GPU (the BC-250's does not). A thread of its own samples it, and only while it is wanted.
 struct GpuBusy {
@@ -599,10 +662,13 @@ void SamplePlatform(PlatformState& state, HostStats& stats, Counters& now) {
 				stats.gpu_temp_c   = number("temp1_input", 1000.0);
 				stats.gpu_power_w  = number("power1_average", 1e6);
 				stats.gpu_clock_mhz = number("freq1_input", 1e6);
+				ReadBc250Power(it->path() / "device", stats);
 			}
 		}
 		stats.gpu_percent = state.gpu.Take();
 	}
+	stats.core_mhz            = ReadCoreFrequencies();
+	stats.gpu_clock_limit_mhz = ReadGovernorLimit();
 
 	const auto status         = ReadProcValues("/proc/self/status");
 	stats.process_memory      = Find(status, "VmRSS");
