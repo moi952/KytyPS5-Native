@@ -25,6 +25,8 @@ struct HostStats {
 	// Processing.
 	std::optional<double>    process_cpu_percent; // Share of all logical cores, 0-100.
 	std::vector<double>      core_percent;        // Each logical core, 0-100 (Linux).
+	std::vector<double>      core_mhz;            // Each logical core's frequency now (Linux).
+	std::optional<double>    cpu_power_w;         // BC-250: the six cores together.
 	std::optional<double>    cpu_temp_c;          // Linux.
 	std::optional<double>    system_cpu_percent;  // Whole machine, 0-100.
 	std::optional<uint32_t>  thread_count;
@@ -67,8 +69,10 @@ struct HostStats {
 	std::optional<uint64_t> gpu_memory_allocated;
 	std::optional<uint64_t> gpu_recoveries; // GPU resets since boot.
 	std::optional<double>   gpu_temp_c;     // amdgpu on Linux.
-	std::optional<double>   gpu_clock_mhz;
-	std::optional<double>   gpu_power_w;
+	std::optional<double>   gpu_clock_mhz;       // Now.
+	std::optional<double>   gpu_clock_limit_mhz; // The GPU governor's upper limit, when it sets one.
+	std::optional<double>   gpu_power_w;         // What the driver reports; not on the BC-250.
+	std::optional<double>   chip_power_w;        // BC-250: the whole chip (CPU, GPU and memory controller).
 };
 
 // May block for a few milliseconds (thread enumeration, OS registry reads), so call it off the

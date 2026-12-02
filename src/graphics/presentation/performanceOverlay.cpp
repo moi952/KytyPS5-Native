@@ -758,23 +758,38 @@ void DrawSystem(const Snapshot& shown) {
 		Row("Machine", Percent(host.system_cpu_percent),
 		    host.system_cpu_percent ? std::optional(LevelColor(*host.system_cpu_percent, 70, 90)) : std::nullopt);
 		for (size_t i = 0; i < host.core_percent.size(); i++) {
-			Row(Fmt("  core %zu", i).c_str(), Fmt("%.0f%%", host.core_percent[i]),
-			    LevelColor(host.core_percent[i], 70, 95));
+			std::string value = Fmt("%.0f%%", host.core_percent[i]);
+			if (i < host.core_mhz.size()) {
+				value += Fmt("  %.2f GHz", host.core_mhz[i] / 1000.0);
+			}
+			Row(Fmt("  core %zu", i).c_str(), value, LevelColor(host.core_percent[i], 70, 95));
 		}
 		if (host.core_percent.empty()) {
 			Row("Cores", "n/a");
 		}
 		Row("Temperature", host.cpu_temp_c ? Fmt("%.0f C", *host.cpu_temp_c) : std::string("n/a"),
 		    host.cpu_temp_c ? std::optional(LevelColor(*host.cpu_temp_c, 75, 90)) : std::nullopt);
+		if (host.cpu_power_w) {
+			Row("Cores power", Fmt("%.0f W", *host.cpu_power_w));
+		}
 		ImGui::EndTable();
 	}
 	if (BeginSection("GPU")) {
 		Row("Load", Percent(host.gpu_percent),
 		    host.gpu_percent ? std::optional(LevelColor(*host.gpu_percent, 80, 95)) : std::nullopt);
-		Row("Clock", host.gpu_clock_mhz ? Fmt("%.0f MHz", *host.gpu_clock_mhz) : std::string("n/a"));
+		if (host.gpu_clock_mhz && host.gpu_clock_limit_mhz) {
+			Row("Clock now / limit", Fmt("%.0f / %.0f MHz", *host.gpu_clock_mhz, *host.gpu_clock_limit_mhz));
+		} else {
+			Row("Clock now", host.gpu_clock_mhz ? Fmt("%.0f MHz", *host.gpu_clock_mhz) : std::string("n/a"));
+		}
 		Row("Temperature", host.gpu_temp_c ? Fmt("%.0f C", *host.gpu_temp_c) : std::string("n/a"),
 		    host.gpu_temp_c ? std::optional(LevelColor(*host.gpu_temp_c, 80, 95)) : std::nullopt);
-		Row("Power", host.gpu_power_w ? Fmt("%.0f W", *host.gpu_power_w) : std::string("n/a"));
+		if (host.chip_power_w && host.cpu_power_w && *host.chip_power_w >= *host.cpu_power_w) {
+			// The chip less its cores: the GPU and the memory it drives, which the chip does not separate.
+			Row("Power (with memory)", Fmt("%.0f W", *host.chip_power_w - *host.cpu_power_w));
+		} else if (!host.chip_power_w) {
+			Row("Power", host.gpu_power_w ? Fmt("%.0f W", *host.gpu_power_w) : std::string("n/a"));
+		}
 		ImGui::EndTable();
 	}
 	if (BeginSection("Memory")) {
@@ -786,6 +801,10 @@ void DrawSystem(const Snapshot& shown) {
 		}
 		Row("Waiting on memory", host.memory_stall_percent ? Fmt("%.1f%%", *host.memory_stall_percent) : std::string("n/a"),
 		    host.memory_stall_percent ? std::optional(LevelColor(*host.memory_stall_percent, 2, 10)) : std::nullopt);
+		ImGui::EndTable();
+	}
+	if (host.chip_power_w && BeginSection("Total")) {
+		Row("Total power", Fmt("%.0f W", *host.chip_power_w));
 		ImGui::EndTable();
 	}
 }
