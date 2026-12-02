@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <thread>
 #include <unordered_map>
 
@@ -394,9 +393,10 @@ std::optional<uint64_t> Find(const ProcValues& values, const char* key) {
 	return it != values.end() ? std::optional(it->second) : std::nullopt;
 }
 
-// The BC-250's power figures. Its hwmon power is the whole chip, not the GPU. The CPU's rail is in amdgpu's
-// gpu_metrics table (format 2, content 2, little endian), whose 16-bit milliwatts wrap past 65.5 W: the rail
-// stays under that, the chip and the GPU rail do not, so neither is read from it.
+// The BC-250's power figures. hwmon's power1_average is the whole chip (the SMU's socket power). The CPU cores'
+// power is the sum of the six per-core averages in amdgpu's gpu_metrics table (format 2, content 2, little endian,
+// milliwatts in 16 bits: a core stays far under the 65.5 W where a rail would wrap). The table's rail values are
+// instants that wrap, so the GPU's power is not read: it is not measurable on this chip.
 void ReadBc250Power(const std::filesystem::path& hwmon, HostStats& stats) {
 	const auto    device = hwmon / "device";
 	std::string   id;
@@ -404,36 +404,22 @@ void ReadBc250Power(const std::filesystem::path& hwmon, HostStats& stats) {
 	if (!(id_file >> id) || id != "0x13fe") {
 		return;
 	}
-	auto chip = stats.gpu_power_w;
-	if (!chip || *chip <= 0.0) { // The average reads 0 now and then.
-		std::ifstream node(hwmon / "power1_input");
-		double        microwatts = 0.0;
-		chip = (node >> microwatts) && microwatts > 0.0 ? std::optional(microwatts / 1e6) : std::nullopt;
-	}
-	stats.chip_power_w = chip;
+	stats.chip_power_w = stats.gpu_power_w;
 	stats.gpu_power_w.reset();
-	double        input = 0.0; // The chip now, read beside the table.
-	std::ifstream input_node(hwmon / "power1_input");
-	input_node >> input;
-	input /= 1e6;
-	std::array<uint8_t, 48> table {};
+	std::array<uint8_t, 60> table {};
 	std::ifstream           file(device / "gpu_metrics", std::ios::binary);
 	if (!file.read(reinterpret_cast<char*>(table.data()), table.size()) || table[2] != 2 || table[3] != 2) {
 		return;
 	}
-	const auto milliwatts = [&](size_t offset) { return table[offset] | (static_cast<uint32_t>(table[offset + 1]) << 8u); };
-	const uint32_t cpu = milliwatts(44); // average_soc_power: VDDCR_VDD
-	if (cpu == 0xffffu) {
-		return;
+	uint32_t milliwatts = 0;
+	for (size_t core = 0; core < 6; core++) { // average_core_power[0..5]
+		const uint32_t value = table[48 + core * 2] | (static_cast<uint32_t>(table[49 + core * 2]) << 8u);
+		if (value == 0xffffu) {
+			return;
+		}
+		milliwatts += value;
 	}
-	stats.cpu_power_w = cpu / 1000.0;
-	// average_gfx_power (VDDCR_GFX) has lost its turns of 65.536 W: it gets back as many as fit in what the
-	// chip draws beside the CPU. What is left over (memory controller and the rest) is under one turn.
-	const double gpu     = milliwatts(46) / 1000.0;
-	const double ceiling = input - cpu / 1000.0;
-	if (input > 0.0 && ceiling >= gpu) {
-		stats.gpu_power_w = gpu + std::floor((ceiling - gpu) / 65.536) * 65.536;
-	}
+	stats.cpu_power_w = milliwatts / 1000.0;
 }
 
 // The upper limit set in the BC-250's GPU governor ([frequency-range] max, 0 for none).
