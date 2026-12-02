@@ -3,7 +3,7 @@ name: Build KytyPS5-Native
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, dev ]
   pull_request:
 
 concurrency:
