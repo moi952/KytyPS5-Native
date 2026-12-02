@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <thread>
 #include <unordered_map>
 
@@ -411,14 +412,27 @@ void ReadBc250Power(const std::filesystem::path& hwmon, HostStats& stats) {
 	}
 	stats.chip_power_w = chip;
 	stats.gpu_power_w.reset();
-	std::array<uint8_t, 46> table {};
+	double        input = 0.0; // The chip now, read beside the table.
+	std::ifstream input_node(hwmon / "power1_input");
+	input_node >> input;
+	input /= 1e6;
+	std::array<uint8_t, 48> table {};
 	std::ifstream           file(device / "gpu_metrics", std::ios::binary);
 	if (!file.read(reinterpret_cast<char*>(table.data()), table.size()) || table[2] != 2 || table[3] != 2) {
 		return;
 	}
-	const uint32_t mw = table[44] | (static_cast<uint32_t>(table[45]) << 8u); // average_soc_power: VDDCR_VDD
-	if (mw != 0xffffu) {
-		stats.cpu_power_w = mw / 1000.0;
+	const auto milliwatts = [&](size_t offset) { return table[offset] | (static_cast<uint32_t>(table[offset + 1]) << 8u); };
+	const uint32_t cpu = milliwatts(44); // average_soc_power: VDDCR_VDD
+	if (cpu == 0xffffu) {
+		return;
+	}
+	stats.cpu_power_w = cpu / 1000.0;
+	// average_gfx_power (VDDCR_GFX) has lost its turns of 65.536 W: it gets back as many as fit in what the
+	// chip draws beside the CPU. What is left over (memory controller and the rest) is under one turn.
+	const double gpu     = milliwatts(46) / 1000.0;
+	const double ceiling = input - cpu / 1000.0;
+	if (input > 0.0 && ceiling >= gpu) {
+		stats.gpu_power_w = gpu + std::floor((ceiling - gpu) / 65.536) * 65.536;
 	}
 }
 

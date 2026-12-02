@@ -71,7 +71,7 @@ struct HostStats {
 	std::optional<double>   gpu_temp_c;     // amdgpu on Linux.
 	std::optional<double>   gpu_clock_mhz;       // Now.
 	std::optional<double>   gpu_clock_limit_mhz; // The GPU governor's upper limit, when it sets one.
-	std::optional<double>   gpu_power_w;         // What the driver reports; not on the BC-250.
+	std::optional<double>   gpu_power_w;         // What the driver reports; on the BC-250 the GPU rail, an estimate.
 	std::optional<double>   chip_power_w;        // BC-250: the whole chip (CPU, GPU and memory controller).
 };
 

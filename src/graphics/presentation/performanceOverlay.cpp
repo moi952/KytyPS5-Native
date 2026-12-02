@@ -786,9 +786,8 @@ void DrawSystem(const Snapshot& shown) {
 		}
 		Row("Temperature", host.gpu_temp_c ? Fmt("%.0f C", *host.gpu_temp_c) : std::string("n/a"),
 		    host.gpu_temp_c ? std::optional(LevelColor(*host.gpu_temp_c, 80, 95)) : std::nullopt);
-		if (!host.chip_power_w) {
-			Row("Power", host.gpu_power_w ? Fmt("%.0f W", *host.gpu_power_w) : std::string("n/a"));
-		}
+		Row(host.chip_power_w ? "Power (estimate)" : "Power",
+		    host.gpu_power_w ? Fmt("%.0f W", *host.gpu_power_w) : std::string("n/a"));
 		ImGui::EndTable();
 	}
 	if (BeginSection("Memory")) {
