@@ -185,7 +185,11 @@ void Poll() {
 } // namespace
 
 bool Active() {
-	if (g_pegged.load(std::memory_order_relaxed)) {
+	static const bool ignore_peg = [] {
+		const char* v = std::getenv("KYTY_VRR_IGNORE_PEG");
+		return v != nullptr && v[0] == '1';
+	}();
+	if (!ignore_peg && g_pegged.load(std::memory_order_relaxed)) {
 		return false;
 	}
 	const int mode = Mode();
