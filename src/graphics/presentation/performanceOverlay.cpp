@@ -802,7 +802,7 @@ void DrawSystem(const Snapshot& shown) {
 		ImGui::EndTable();
 	}
 	if (host.chip_power_w && BeginSection("Total")) {
-		Row("Chip power (CPU + GPU)", Fmt("%.0f W", *host.chip_power_w));
+		Row("Total power", Fmt("%.0f W", *host.chip_power_w));
 		ImGui::EndTable();
 	}
 }
