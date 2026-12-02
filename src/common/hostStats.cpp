@@ -393,33 +393,34 @@ std::optional<uint64_t> Find(const ProcValues& values, const char* key) {
 	return it != values.end() ? std::optional(it->second) : std::nullopt;
 }
 
-// The BC-250's power figures. hwmon's power1_average is the whole chip (the SMU's socket power). The CPU cores'
-// power is the sum of the six per-core averages in amdgpu's gpu_metrics table (format 2, content 2, little endian,
-// milliwatts in 16 bits: a core stays far under the 65.5 W where a rail would wrap). The table's rail values are
-// instants that wrap, so the GPU's power is not read: it is not measurable on this chip.
-void ReadBc250Power(const std::filesystem::path& hwmon, HostStats& stats) {
+// The BC-250's cores power: the sum of the six per-core averages in amdgpu's gpu_metrics table (format 2, content 2,
+// little endian, milliwatts in 16 bits: a core stays far under the 65.5 W where a rail would wrap). The table has
+// to be read BEFORE the hwmon files of the same device: read right after one of them, its core powers are 0 most
+// of the time (44 of 60 reads here, 0 of 60 read first). An all-zero reading is not one (the cores run at GHz):
+// the last good value stays. Returns whether the device is a BC-250, whose hwmon power is the whole chip.
+bool ReadBc250Cores(const std::filesystem::path& hwmon, std::optional<double>& last, HostStats& stats) {
 	const auto    device = hwmon / "device";
 	std::string   id;
 	std::ifstream id_file(device / "device");
 	if (!(id_file >> id) || id != "0x13fe") {
-		return;
+		return false;
 	}
-	stats.chip_power_w = stats.gpu_power_w;
-	stats.gpu_power_w.reset();
 	std::array<uint8_t, 60> table {};
 	std::ifstream           file(device / "gpu_metrics", std::ios::binary);
-	if (!file.read(reinterpret_cast<char*>(table.data()), table.size()) || table[2] != 2 || table[3] != 2) {
-		return;
-	}
-	uint32_t milliwatts = 0;
-	for (size_t core = 0; core < 6; core++) { // average_core_power[0..5]
-		const uint32_t value = table[48 + core * 2] | (static_cast<uint32_t>(table[49 + core * 2]) << 8u);
-		if (value == 0xffffu) {
-			return;
+	if (file.read(reinterpret_cast<char*>(table.data()), table.size()) && table[2] == 2 && table[3] == 2) {
+		uint32_t milliwatts = 0;
+		bool     valid      = true;
+		for (size_t core = 0; core < 6; core++) { // average_core_power[0..5]
+			const uint32_t value = table[48 + core * 2] | (static_cast<uint32_t>(table[49 + core * 2]) << 8u);
+			valid                = valid && value != 0xffffu;
+			milliwatts += value;
 		}
-		milliwatts += value;
+		if (valid && milliwatts != 0) {
+			last = milliwatts / 1000.0;
+		}
 	}
-	stats.cpu_power_w = milliwatts / 1000.0;
+	stats.cpu_power_w = last;
+	return true;
 }
 
 // The upper limit set in the BC-250's GPU governor ([frequency-range] max, 0 for none).
@@ -549,6 +550,7 @@ struct GpuBusy {
 struct PlatformState {
 	std::vector<std::array<uint64_t, 2>> cores; // Each core's total and busy ticks at the last sample.
 	GpuBusy                              gpu;
+	std::optional<double>                bc250_cores_w; // The last good reading of the BC-250's cores power.
 };
 
 void WantGpuLoad(PlatformState& state, bool wanted) {
@@ -666,10 +668,14 @@ void SamplePlatform(PlatformState& state, HostStats& stats, Counters& now) {
 			if (name == "k10temp") {
 				stats.cpu_temp_c = number("temp1_input", 1000.0);
 			} else if (name == "amdgpu") {
+				const bool bc250   = ReadBc250Cores(it->path(), state.bc250_cores_w, stats);
 				stats.gpu_temp_c   = number("temp1_input", 1000.0);
 				stats.gpu_power_w  = number("power1_average", 1e6);
 				stats.gpu_clock_mhz = number("freq1_input", 1e6);
-				ReadBc250Power(it->path(), stats);
+				if (bc250) { // Its hwmon power is the whole chip, not the GPU.
+					stats.chip_power_w = stats.gpu_power_w;
+					stats.gpu_power_w.reset();
+				}
 			}
 		}
 		stats.gpu_percent = state.gpu.Take();
